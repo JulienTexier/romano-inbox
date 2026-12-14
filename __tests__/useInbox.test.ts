@@ -39,7 +39,26 @@ test('refresh failure keeps saved posts', async () => {
   const { result } = await renderHook(() => useInbox({ fetchLatest }));
   await waitFor(() => expect(result.current.status).toMatch(/^Couldn't check/));
   expect(result.current.posts.map((p) => p.id)).toEqual(['2', '1']);
-  expect(result.current.status).toBe("Couldn't check · showing saved posts");
+  expect(result.current.status).toBe("Couldn't check · trying again soon");
+});
+
+test('after a failed check it tries again by itself, without the spinner', async () => {
+  const fetchLatest = jest.fn()
+    .mockRejectedValueOnce(new Error('HTTP 500'))
+    .mockResolvedValueOnce([raw('100', NOW - 60)]);
+  const { result } = await renderHook(() => useInbox({ fetchLatest, retryDelaysMs: [20] }));
+  await waitFor(() => expect(result.current.posts).toHaveLength(1));
+  expect(fetchLatest).toHaveBeenCalledTimes(2);
+  expect(result.current.refreshing).toBe(false);
+  expect(result.current.status).toMatch(/^(1 new just now|Up to date · \d\d:\d\d)$/);
+});
+
+test('keeps retrying with growing delays while the source is down', async () => {
+  const fetchLatest = jest.fn().mockRejectedValue(new Error('HTTP 500'));
+  await renderHook(() => useInbox({ fetchLatest, retryDelaysMs: [10, 10, 10, 100_000] }));
+  await waitFor(() => expect(fetchLatest).toHaveBeenCalledTimes(4));
+  await new Promise((r) => setTimeout(r, 100));
+  expect(fetchLatest).toHaveBeenCalledTimes(4);
 });
 
 test('read removes posts and persists', async () => {

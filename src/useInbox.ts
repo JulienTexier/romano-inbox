@@ -16,14 +16,23 @@ export type UseInbox = {
   read(ids: string[]): void;
 };
 
+// After a failed check, try again by itself while the app is open: the source's outages are usually short.
+const RETRY_DELAYS_MS = [15_000, 45_000, 120_000, 300_000];
+
 function clock(d: Date): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function useInbox(deps: { fetchLatest?: typeof defaultFetchLatest } = {}): UseInbox {
+export function useInbox(
+  deps: { fetchLatest?: typeof defaultFetchLatest; retryDelaysMs?: number[] } = {},
+): UseInbox {
   const fetchLatest = deps.fetchLatest ?? defaultFetchLatest;
   const fetchRef = useRef(fetchLatest);
   fetchRef.current = fetchLatest;
+  const delaysRef = useRef(deps.retryDelaysMs ?? RETRY_DELAYS_MS);
+  delaysRef.current = deps.retryDelaysMs ?? RETRY_DELAYS_MS;
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const failures = useRef(0);
 
   const stateRef = useRef<InboxState>(emptyState());
   const loadedRef = useRef(false);
@@ -43,24 +52,46 @@ export function useInbox(deps: { fetchLatest?: typeof defaultFetchLatest } = {})
       .catch((e) => console.warn('Could not save the inbox', e));
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (runningRef.current || !loadedRef.current) return;
-    runningRef.current = true;
-    setRefreshing(true);
-    try {
-      const fetched = await fetchRef.current();
-      const nowSec = Math.floor(Date.now() / 1000);
-      // Merge into the latest state: posts read while fetching stay read.
-      const { state: next, added } = mergeFetched(stateRef.current, fetched, nowSec);
-      commit(next);
-      setStatus(added > 0 ? `${added} new just now` : `Up to date · ${clock(new Date())}`);
-    } catch {
-      setStatus("Couldn't check · showing saved posts");
-    } finally {
-      runningRef.current = false;
-      setRefreshing(false);
-    }
-  }, [commit]);
+  const clearRetry = useCallback(() => {
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+    retryTimer.current = null;
+  }, []);
+
+  // `quiet` checks (automatic retries) update the status line but don't show the pull-to-refresh spinner.
+  const check = useCallback(
+    async (quiet: boolean) => {
+      if (runningRef.current || !loadedRef.current) return;
+      clearRetry();
+      runningRef.current = true;
+      if (quiet) setStatus('Checking again…');
+      else setRefreshing(true);
+      try {
+        const fetched = await fetchRef.current();
+        const nowSec = Math.floor(Date.now() / 1000);
+        // Merge into the latest state: posts read while fetching stay read.
+        const { state: next, added } = mergeFetched(stateRef.current, fetched, nowSec);
+        commit(next);
+        failures.current = 0;
+        setStatus(added > 0 ? `${added} new just now` : `Up to date · ${clock(new Date())}`);
+      } catch {
+        const delays = delaysRef.current;
+        const delay = delays[Math.min(failures.current, delays.length - 1)];
+        failures.current++;
+        setStatus("Couldn't check · trying again soon");
+        if (AppState.currentState !== 'background') {
+          retryTimer.current = setTimeout(() => void checkRef.current(true), delay);
+        }
+      } finally {
+        runningRef.current = false;
+        setRefreshing(false);
+      }
+    },
+    [commit, clearRetry],
+  );
+  const checkRef = useRef(check);
+  checkRef.current = check;
+
+  const refresh = useCallback(() => check(false), [check]);
 
   const read = useCallback(
     (ids: string[]) => {
@@ -82,12 +113,14 @@ export function useInbox(deps: { fetchLatest?: typeof defaultFetchLatest } = {})
     });
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') void refresh();
+      else if (s === 'background') clearRetry();
     });
     return () => {
       cancelled = true;
       sub.remove();
+      clearRetry();
     };
-  }, [refresh]);
+  }, [refresh, clearRetry]);
 
   const posts = [...state.inbox].reverse();
   return { posts, status, refreshing, loaded, everChecked: state.lastChecked !== null, maybeGap: state.maybeGap, refresh, read };
