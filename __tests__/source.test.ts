@@ -1,4 +1,4 @@
-import { fetchLatest } from '../src/source';
+import { fetchLatest, SOURCES } from '../src/source';
 
 const ok = (results: unknown[]) => ({ ok: true, json: async () => ({ results }) });
 const bad = (status: number) => ({ ok: false, status });
@@ -79,4 +79,11 @@ test('fails fast when every request errors immediately (offline)', async () => {
   const t0 = Date.now();
   await expect(fetchLatest({ fetchImpl })).rejects.toThrow('Network request failed');
   expect(Date.now() - t0).toBeLessThan(200);
+});
+
+test('tries the with_replies feed first, then alternates with the plain one', async () => {
+  const fetchImpl = jest.fn().mockResolvedValue(bad(500));
+  await expect(fetchLatest({ fetchImpl, parallel: 1, maxRequests: 3 })).rejects.toThrow('500');
+  expect(fetchImpl.mock.calls.map((c) => c[0])).toEqual([SOURCES[0], SOURCES[1], SOURCES[0]]);
+  expect(SOURCES[0]).toMatch(/\?with_replies=1$/);
 });

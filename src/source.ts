@@ -1,6 +1,10 @@
 import type { RawStatus } from './posts';
 
-const SOURCE = 'https://api.fxtwitter.com/2/profile/FabrizioRomano/statuses';
+const BASE = 'https://api.fxtwitter.com/2/profile/FabrizioRomano/statuses';
+// Requests alternate between these. The plain timeline has failed most calls since 2026-12-10
+// (FxEmbed/FxEmbed#2850) while the with_replies variant keeps working; replies to other accounts
+// are dropped later by isOwnPost, so both give the same inbox.
+export const SOURCES = [`${BASE}?with_replies=1`, BASE];
 
 export type FetchOptions = {
   fetchImpl?: typeof fetch;
@@ -41,11 +45,12 @@ export function fetchLatest(opts: FetchOptions = {}): Promise<RawStatus[]> {
 
     const launch = () => {
       if (settled || started >= maxRequests || controllers.size >= parallel) return;
+      const url = SOURCES[started % SOURCES.length];
       started++;
       const controller = new AbortController();
       controllers.add(controller);
       const timer = setTimeout(() => controller.abort(), timeoutMs);
-      attempt(fetchImpl, controller.signal)
+      attempt(fetchImpl, url, controller.signal)
         .then((results) => {
           if (settled) return;
           finish();
@@ -71,8 +76,8 @@ export function fetchLatest(opts: FetchOptions = {}): Promise<RawStatus[]> {
   });
 }
 
-async function attempt(fetchImpl: typeof fetch, signal: AbortSignal): Promise<RawStatus[]> {
-  const res = await fetchImpl(SOURCE, { signal });
+async function attempt(fetchImpl: typeof fetch, url: string, signal: AbortSignal): Promise<RawStatus[]> {
+  const res = await fetchImpl(url, { signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const body = (await res.json()) as { results?: RawStatus[] };
   return body.results ?? [];
